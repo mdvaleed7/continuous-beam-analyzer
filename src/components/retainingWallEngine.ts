@@ -53,7 +53,8 @@ export interface RetainingWallInput {
     q_surcharge: number;  // surcharge on the backfill (kN/m²)
     mu: number;           // coefficient of base friction (concrete-on-soil)
     sbc: number;          // safe bearing capacity of foundation soil (kN/m²)
-    waterTableDepth: number; // depth of water table below top of backfill (mm); 0 = dry
+    waterTableDepth: number; // mm below top of backfill
+    waterTableEnabled?: boolean; // true allows 0 at grade; omitted preserves legacy input
     // ── Material ────────────────────────────────────────────────────────────
     fck: number;
     fy: number;
@@ -90,6 +91,7 @@ export interface RetainingWallResult {
     mu: number;
     sbc: number;
     waterTableDepth: number;
+    waterTableEnabled?: boolean;
     fck: number;
     fy: number;
     grade: string;
@@ -174,6 +176,11 @@ export function analyzeRetainingWall(input: RetainingWallInput): RetainingWallRe
     const H_stem = H - D_base;
     const B_heel = B - B_toe - D_stem_base;
     const H_soil = input.H_soil ?? H;
+    // H and H_soil are measured from the same datum (bottom of base).
+    // Rankine level backfill above the wall crest is not modeled by this tool.
+    if (!Number.isFinite(H) || H <= 0 || !Number.isFinite(H_soil) || H_soil < 0 || H_soil > H) {
+        throw new RangeError('Retained soil height must be between zero and total wall height, both measured from the bottom of the base.');
+    }
     const H_m = H / 1000;
     const H_soil_m = H_soil / 1000;
     const H_stem_m = H_stem / 1000;
@@ -192,8 +199,9 @@ export function analyzeRetainingWall(input: RetainingWallInput): RetainingWallRe
     // ── Lateral forces on the virtual back (full height H_soil) ─────────────
     const gamma_water = 9.81;
     let Pa = 0, Pa_arm = 0, Pa_water = 0, Pa_water_arm = 0, Pw_soil_submerged = 0;
-    const wt_m = waterTableDepth > 0 ? waterTableDepth / 1000 : H_soil_m + 1;
-    const hasWater = waterTableDepth > 0 && wt_m < H_soil_m;
+    const waterTableEnabled = input.waterTableEnabled ?? waterTableDepth > 0;
+    const wt_m = waterTableEnabled ? waterTableDepth / 1000 : Infinity;
+    const hasWater = wt_m >= 0 && wt_m < H_soil_m;
     const hw = hasWater ? H_soil_m - wt_m : 0;          // water height above the base underside
     if (!hasWater) {
         Pa = 0.5 * Ka * gamma_soil * H_soil_m * H_soil_m;
@@ -284,7 +292,7 @@ export function analyzeRetainingWall(input: RetainingWallInput): RetainingWallRe
     const n_steps = 100;
     const dy = H_stem_m / n_steps;
     const y_soil = H_m - H_soil_m;
-    const wt_depth_from_stem_top = y_soil + (waterTableDepth > 0 ? waterTableDepth / 1000 : Infinity);
+    const wt_depth_from_stem_top = y_soil + (hasWater ? wt_m : Infinity);
     let V = 0, M = 0;
     for (let i = 0; i <= n_steps; i++) {
         const y = i * dy;
@@ -448,7 +456,7 @@ export function analyzeRetainingWall(input: RetainingWallInput): RetainingWallRe
 
     return {
         H, H_stem, D_stem_base, D_stem_top, D_base, B, B_toe, B_heel, H_soil,
-        phi, gamma_soil, gamma_concrete, q_surcharge, mu, sbc, waterTableDepth,
+        phi, gamma_soil, gamma_concrete, q_surcharge, mu, sbc, waterTableDepth, waterTableEnabled,
         fck, fy, grade, steelGrade, cover, loadFactor,
         Ka,
         Pa, Pa_arm, Pq, Pq_arm, Pa_water, Pa_water_arm, Pw_soil_submerged, SigmaH,

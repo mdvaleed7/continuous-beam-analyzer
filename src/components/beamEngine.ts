@@ -371,6 +371,23 @@ function _buildTermHtml(a: number, v1: string, b: number, v2: string): string {
 
 // ───────────────────── Tapered Beam Analytical Stiffness ─────────────────────
 
+/**
+ * Equivalent rectangular taper used by the Beam tab. The entered EI is the
+ * physical right-end EI, independent of the display normalization.
+ * E and b are equivalent section constants, not entered section dimensions.
+ */
+export function spanTaperFromEndEI(rightEndEI: number, depthRatio: number, length: number) {
+    if (![rightEndEI, depthRatio, length].every(value => Number.isFinite(value) && value > 0)) {
+        throw new RangeError('Taper end EI, depth ratio and span length must be finite and positive');
+    }
+    const E = 1;
+    const b = 12;
+    const d2 = Math.cbrt(rightEndEI);
+    const d1 = d2 * depthRatio;
+    if (!Number.isFinite(d1) || d1 <= 0) throw new RangeError('Invalid left-end taper depth');
+    return { d1, d2, b, E, L: length };
+}
+
 function getTaperedBeamStiffness(d1: number, d2: number, b: number, E: number, L: number): number[][] {
     if (![d1, d2, b, E, L].every(x => Number.isFinite(x) && x > 0))
         throw new RangeError('Taper dimensions, modulus and length must be positive');
@@ -516,6 +533,22 @@ function getTaperedBeamNormalizedFEM(d1: number, d2: number, alpha: number, wL_v
 
 function analyzeBeam(cfg: any): any {
     const { nSpans, loadCase, endCond } = cfg;
+    if (!Number.isInteger(nSpans) || nSpans < 1) throw new RangeError('Invalid span count');
+    if (!['udl', 'udl+uvl', 'uvl-global', 'uvl-span', 'custom'].includes(loadCase)) {
+        throw new RangeError('Unsupported beam load case');
+    }
+    if (!['pinned', 'fixed', 'fixed-right', 'fixed-fixed'].includes(endCond)) {
+        throw new RangeError('Unsupported beam end condition');
+    }
+    if (cfg.supportMask !== undefined && (!Array.isArray(cfg.supportMask) ||
+        cfg.supportMask.length !== nSpans + 1 ||
+        Array.from(cfg.supportMask).some(flag => typeof flag !== 'boolean'))) {
+        throw new RangeError('Support mask must specify a boolean for every beam node');
+    }
+    if (loadCase === 'custom' && (!Array.isArray(cfg.customLoads) || cfg.customLoads.length !== nSpans ||
+        Array.from(cfg.customLoads).some((load: any) => !(load?.wL instanceof F) || !(load?.wR instanceof F)))) {
+        throw new RangeError('Custom loads require both endpoint loads for every span');
+    }
     // Per-span properties (default to all ones if not provided)
     const spanLengths = cfg.spanLengths || Array.from({ length: nSpans }, () => ONE);
     const spanEIs = cfg.spanEIs || Array.from({ length: nSpans }, () => ONE);
@@ -547,6 +580,7 @@ function analyzeBeam(cfg: any): any {
     if (loadCase === 'udl+uvl' && ![cfg.w1Val ?? 1, cfg.w2Val ?? 1].every(Number.isFinite))
         throw new RangeError('Invalid load intensity');
     const requested = stop > 0 ? toFrac(stop).div(cfg.L_ref_phys == null ? L_ref : toFrac(cfg.L_ref_phys)) : alphas[last];
+    if (alphas[last].lt(requested)) throw new RangeError('Load cutoff exceeds the final span length');
     const partial = requested.lt(alphas[last]);
     const loaded = partial ? requested : alphas[last];
     const totalLoadedAlpha = cumAlphas[last].add(loaded);

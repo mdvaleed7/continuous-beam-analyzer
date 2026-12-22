@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { analyzeBeam, toFrac } from "./beamEngine";
+import { analyzeBeam, spanTaperFromEndEI, toFrac } from "./beamEngine";
 import { drawBeamDiagram, drawDiagramPlot } from "./beamRender";
 import {
     renderReactionsHTML,
@@ -11,25 +11,6 @@ import {
 } from "./beamHtml";
 import { parseNumber } from "../lib/inputUtils";
 import { logger } from "../lib/logger";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Tapered-beam UI helper
-//
-// Derives a beam depth `d` from a normalized EI value via Math.cbrt(refEI).
-// This implicitly assumes the engine's tapered-beam convention:
-//     EI = E · b · d³ / 12
-// with E = 1 and b = 12 (both set explicitly in `spanTapers.push({ ..., b: 12, E: 1 })`
-// below). With those constants, EI = 12 · d³ / 12 = d³, so d = ∛(EI).
-//
-// If the `b: 12` or `E: 1` constants are ever changed, this derivation MUST be
-// updated to:  d = ∛(12 · EI / (E · b))
-// ─────────────────────────────────────────────────────────────────────────────
-const TAPER_B = 12;   // matches `b: 12` in the spanTapers.push below
-const TAPER_E = 1;    // matches `E: 1`  in the spanTapers.push below
-function depthFromEI(refEI: number): number {
-    // d³ = 12 · EI / (E · b)  →  with E=1, b=12:  d³ = EI  →  d = ∛(EI)
-    return Math.cbrt((12 * refEI) / (TAPER_E * TAPER_B));
-}
 
 export default function BeamAnalyzer() {
     // 1. State definitions
@@ -90,19 +71,7 @@ export default function BeamAnalyzer() {
             const spanTapers = [];
             for (let i = 0; i < safeNSpans; i++) {
                 if (spanIsTapered[i]) {
-                    const refEI = parseFloat(String(spanEIs[safeRefSpanEI])) || 1;
-                    const L = parseFloat(String(spanLengths[i])) || 1;
-                    const r = parseFloat(String(spanTaperRatios[i])) || 1;
-
-                    let d1, d2;
-                    // Always normalize w.r.t. d₂: d₂ has EI = refEI (the reference),
-                    // d₁ = d₂ × ratio. This means:
-                    //   ratio = 2 → d₁ = 2·d₂ (left deeper, stiffer)
-                    //   ratio = 0.5 → d₁ = 0.5·d₂ (right deeper, stiffer)
-                    d2 = depthFromEI(refEI);
-                    d1 = d2 * r;
-
-                    spanTapers.push({ d1, d2, b: TAPER_B, E: TAPER_E, L });
+                    spanTapers.push(spanTaperFromEndEI(fracEIs[i].fl(), Number(spanTaperRatios[i]), fracLengths[i].fl()));
                 } else {
                     spanTapers.push(null);
                 }
@@ -117,8 +86,8 @@ export default function BeamAnalyzer() {
                 spanTapers,
                 refSpanL: safeRefSpanL,
                 refSpanEI: safeRefSpanEI,
-                L_ref_phys: parseFloat(String(spanLengths[safeRefSpanL])) || 1,
-                EI_ref_phys: parseFloat(String(spanEIs[safeRefSpanEI])) || 1,
+                L_ref_phys: fracLengths[safeRefSpanL].fl(),
+                EI_ref_phys: fracEIs[safeRefSpanEI].fl(),
                 w1Val: Math.max(0, w1Val),
                 w2Val: Math.max(0, w2Val),
                 lastSpanLoadStop: parseNumber(lastSpanLoadStop, 0, 0)
@@ -346,14 +315,8 @@ export default function BeamAnalyzer() {
                                                 <input type="number" aria-label={`Span ${i + 1} Length`} className="span-prop-input" value={spanLengths[i]} min="0.001" step="0.1" onChange={(e) => handleSpanChange(i, 'l', e.target.value)} />
                                             </div>
                                             <div className="taper-input-group">
-                                                <span className="taper-input-label ei-label">EI:</span>
-                                                {spanIsTapered[i] ? (
-                                                    <div className="taper-auto-box">
-                                                        Auto (Tapered)
-                                                    </div>
-                                                ) : (
-                                                    <input type="number" aria-label={`Span ${i + 1} EI`} className="span-prop-input" value={spanEIs[i]} min="0.001" step="0.1" onChange={(e) => handleSpanChange(i, 'ei', e.target.value)} />
-                                                )}
+                                                <span className="taper-input-label ei-label">{spanIsTapered[i] ? 'EI (right end):' : 'EI:'}</span>
+                                                <input type="number" aria-label={`Span ${i + 1} ${spanIsTapered[i] ? 'Right-End EI' : 'EI'}`} className="span-prop-input" value={spanEIs[i]} min="0.001" step="0.1" onChange={(e) => handleSpanChange(i, 'ei', e.target.value)} />
                                             </div>
                                         </div>
                                         <div className="taper-options-group">

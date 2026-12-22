@@ -41,6 +41,7 @@ const DEFAULT_FOOTING: FootingConfig = {
     B: 2.5,
     D: 0.5,
     pedestalOffset: 0,
+    pedestalHeight: 0,
     pedestal_a: 0,
     pedestal_b: 0,
     D1: 300,
@@ -541,9 +542,19 @@ export default function FootingAnalyzer() {
 
                         {/* Pedestal (optional) */}
                         <div className="control-group">
-                            <label>Pedestal offset (mm) — 0 = no pedestal</label>
-                            <input title="Value" type="number" min="0" step="50" value={f.pedestalOffset}
-                                onChange={e => updateFooting(activeFooting, 'pedestalOffset', +e.target.value)} />
+                            <label htmlFor="pedestal-height">Pedestal height (mm; 0 = no pedestal)</label>
+                            <input id="pedestal-height" type="number" min="0" step="50" value={f.pedestalHeight ?? f.pedestalOffset}
+                                onChange={e => updateFooting(activeFooting, 'pedestalHeight', Number(e.target.value))} />
+                            {(f.pedestalHeight ?? f.pedestalOffset) > 0 && (
+                                <>
+                                    <label htmlFor="pedestal-x">Pedestal size X (mm)</label>
+                                    <input id="pedestal-x" type="number" min="1" step="50" value={f.pedestal_a}
+                                        onChange={e => updateFooting(activeFooting, 'pedestal_a', Number(e.target.value))} />
+                                    <label htmlFor="pedestal-z">Pedestal size Z (mm)</label>
+                                    <input id="pedestal-z" type="number" min="1" step="50" value={f.pedestal_b}
+                                        onChange={e => updateFooting(activeFooting, 'pedestal_b', Number(e.target.value))} />
+                                </>
+                            )}
                         </div>
                     </div>
 
@@ -573,7 +584,7 @@ export default function FootingAnalyzer() {
                                 <div className="fa-flex-wrap fa-summary-banner-layout">
                                     <div>
                                         <h2 className="fa-status-title">{r.label} — {r.footingType === 'flat' ? 'Flat' : 'Slope'} Footing</h2>
-                                        <p className="fa-status-desc">{r.overallStatus === 'SAFE' ? 'All IS 456 checks passed.' : 'One or more checks failed.'}</p>
+                                        <p className="fa-status-desc">{r.overallStatus === 'SAFE' ? 'Implemented footing checks passed; independent engineering and geotechnical review still required.' : 'One or more checks failed.'}</p>
                                         <div className="status-chips">
                                             <span className={`chip ${r.overallStatus === 'SAFE' ? 'chip-safe' : 'chip-fail'}`}>{r.overallStatus}</span>
                                             <span className="chip chip-info">L×B = {r.L}×{r.B} m</span>

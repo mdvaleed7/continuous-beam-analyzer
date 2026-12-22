@@ -57,7 +57,7 @@ export function drawRetainingWallDiagram(canvas: HTMLCanvasElement | null, r: Re
     const baseTopY = depthToY(H_stem_m);
     const baseBotY = depthToY(H_m);
     const soilTopY = depthToY(H_m - H_soil_m);
-    const wtY = r.waterTableDepth > 0 ? soilTopY + (r.waterTableDepth / 1000) * yScale : Infinity;
+    const wtY = (r.waterTableEnabled ?? r.waterTableDepth > 0) && r.waterTableDepth >= 0 ? soilTopY + (r.waterTableDepth / 1000) * yScale : Infinity;
 
     // ─── 1. Soil Fill & Water ───
     ctx.fillStyle = WC.soilFill;

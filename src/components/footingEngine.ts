@@ -103,6 +103,7 @@ export interface FootingConfig {
     pedestalOffset: number; // pedestal offset from column edge (mm), 0 = no pedestal
     pedestal_a: number;   // pedestal size parallel X (mm)
     pedestal_b: number;   // pedestal size parallel Z (mm)
+    pedestalHeight?: number; // explicit mm, 0 disables pedestal; omitted uses legacy offset height
     // Slope footing specific
     D1?: number;          // depth at the footing edge (mm) — slope footing only
     addnWtPercent?: number;  // deprecated — ignored
@@ -241,6 +242,7 @@ export interface FootingAnalysisResult {
     pedestal_a: number;
     pedestal_b: number;
     pedestalOffset: number;
+    pedestalHeight?: number;
     addnWtPercent: number;  // deprecated — kept as 0 for backwards-compat
     areaReq: number;
     areaProv: number;
@@ -336,10 +338,29 @@ function solve3(M: number[][], t: number[]): number[] | null {
  * since p = 0 on the moving boundary).
  */
 export function noTensionBearing(N: number, ex: number, ez: number, L: number, B: number) {
+    if (![N, ex, ez, L, B].every(Number.isFinite) || L <= 0 || B <= 0) {
+        throw new RangeError('No-tension contact requires finite loads and positive footing dimensions');
+    }
     const rect: Pt[] = [[-L / 2, -B / 2], [L / 2, -B / 2], [L / 2, B / 2], [-L / 2, B / 2]];
     const area = L * B;
     if (N <= 0) return { p_max: 0, contactFraction: 0, overturning: true };
     if (Math.abs(ex) >= L / 2 || Math.abs(ez) >= B / 2) return { p_max: Infinity, contactFraction: 0, overturning: true };
+    // Closed-form corner contact: the pressure wedge covers a right triangle.
+    // The force-weighted centroid lies a quarter of each leg from the loaded
+    // corner (integration of the linear pressure over the contact triangle).
+    const dx = L / 2 - Math.abs(ex), dz = B / 2 - Math.abs(ez);
+    const ax = 4 * dx, az = 4 * dz;
+    if (ax <= L && az <= B) {
+        const p_max = 6 * N / (ax * az);
+        const bx = Math.sign(ex) * p_max / ax;
+        const bz = Math.sign(ez) * p_max / az;
+        const a = p_max - Math.abs(bx) * L / 2 - Math.abs(bz) * B / 2;
+        if (![p_max, a, bx, bz].every(Number.isFinite)) {
+            throw new RangeError('No-tension footing contact pressure is outside numerical range');
+        }
+        return { p_max, contactFraction: ax * az / (2 * area), overturning: false, plane: { a, b: bx, c: bz } };
+    }
+
     // Start from the full-contact linear distribution.
     let th = [N / area, 12 * N * ex / (B * L ** 3), 12 * N * ez / (L * B ** 3)];
     const target = [N, N * ex, N * ez];
@@ -359,6 +380,21 @@ export function noTensionBearing(N: number, ex: number, ez: number, L: number, B
     contact = clipHalfPlane(rect, th[0], th[1], th[2]);
     const m = polygonMoments(contact);
     const p_max = Math.max(...rect.map(([x, z]) => th[0] + th[1] * x + th[2] * z));
+    // Final convergence is verified by the pressure resultant and its line
+    // of action, not by an iteration limit or change in pressure coefficients.
+    // Normalize the centroid error by the distance to the loaded edge; a low
+    // error relative to the full base size can still hide a narrow contact miss.
+    const [a, bx, bz] = th;
+    const force = a * m.A + bx * m.Sx + bz * m.Sy;
+    const firstX = a * m.Sx + bx * m.Ixx + bz * m.Ixy;
+    const firstZ = a * m.Sy + bx * m.Ixy + bz * m.Iyy;
+    const tol = 1e-7;
+    if (![force, firstX, firstZ, p_max].every(Number.isFinite) || force <= 0 ||
+        Math.abs(force / N - 1) > tol ||
+        Math.abs(firstX / force - ex) > tol * dx ||
+        Math.abs(firstZ / force - ez) > tol * dz) {
+        throw new RangeError('No-tension footing contact did not converge to force and moment equilibrium');
+    }
     // plane: p(x, z) = a + b·x + c·z on the contact region (x along L, z along B)
     return { p_max, contactFraction: m.A / area, overturning: false, plane: { a: th[0], b: th[1], c: th[2] } };
 }
@@ -380,7 +416,7 @@ function computeSoilPressure(
     const pFromMz = 6 * Math.abs(Mz) / (L * L * B);
     let p_max = p_avg + pFromMx + pFromMz;
     let p_min = p_avg - pFromMx - pFromMz;
-    let fullContact = p_min >= -1e-9;
+    const fullContact = serviceTotal > 0 && p_min >= -1e-9;
     let contactFraction = 1;
     let overturning = false;
     if (!fullContact) {
@@ -530,17 +566,44 @@ export function analyzeFooting(config: FootingConfig): FootingAnalysisResult {
 
     // ── Geometry ────────────────────────────────────────────────────────────
     const isSlope = footingType === 'slope';
+    if (![L, B, D, col_a, col_b, barDiaX, barDiaZ].every(value => Number.isFinite(value) && value > 0)) {
+        throw new RangeError(`${label}: footing, column and bar dimensions must be finite and positive`);
+    }
+    if (![cover, pedestalOffset].every(value => Number.isFinite(value) && value >= 0)) {
+        throw new RangeError(`${label}: cover and pedestal offset must be finite and nonnegative`);
+    }
+    if (isSlope && D1 !== undefined && (!Number.isFinite(D1) || D1 <= 0 || D1 > D * 1000)) {
+        throw new RangeError(`${label}: sloped edge thickness must be positive and cannot exceed center thickness`);
+    }
     const D_mm = D * 1000;
     const D1_mm = isSlope ? Math.min(D1 ?? D_mm, D_mm) : D_mm;
     // X bars in the bottom layer, Z bars on top of them.
     const dEffX = D_mm - cover - barDiaX / 2;
     const dEffZ = D_mm - cover - barDiaX - barDiaZ / 2;
 
-    const pedA = pedestalOffset > 0 ? col_a + 2 * pedestalOffset : col_a;
-    const pedB = pedestalOffset > 0 ? col_b + 2 * pedestalOffset : col_b;
-    const pedDepth_m = pedestalOffset > 0 ? pedestalOffset / 1000 : 0;
+    const pedestalHeight = config.pedestalHeight ?? pedestalOffset;
+    if (!Number.isFinite(pedestalHeight) || pedestalHeight < 0) {
+        throw new RangeError(`${label}: pedestal height must be finite and nonnegative`);
+    }
+    const hasPedestal = pedestalHeight > 0;
+    if (hasPedestal && config.pedestalHeight !== undefined &&
+        ![pedestal_a, pedestal_b].every(value => Number.isFinite(value) && value > 0)) {
+        throw new RangeError(`${label}: explicit pedestal height requires positive plan dimensions`);
+    }
+    const pedA = !hasPedestal ? col_a : config.pedestalHeight === undefined ? col_a + 2 * pedestalOffset : pedestal_a;
+    const pedB = !hasPedestal ? col_b : config.pedestalHeight === undefined ? col_b + 2 * pedestalOffset : pedestal_b;
+    if (pedA < col_a || pedB < col_b) {
+        throw new RangeError(`${label}: column must fit inside the pedestal plan`);
+    }
+    const pedDepth_m = pedestalHeight / 1000;
     const a1 = pedA / 1000;
     const b1 = pedB / 1000;
+    if (a1 > L || b1 > B) {
+        throw new RangeError(`${label}: column or pedestal must fit inside the footing plan`);
+    }
+    if (Math.min(dEffX, dEffZ) <= 0) {
+        throw new RangeError(`${label}: footing must contain the specified cover and both bar layers`);
+    }
     const areaProv = L * B;
     const cantX = (L - a1) / 2, cantZ = (B - b1) / 2;
 
@@ -561,7 +624,7 @@ export function analyzeFooting(config: FootingConfig): FootingAnalysisResult {
         const A1 = a1 * b1, A2 = L * B, Am = ((a1 + L) / 2) * ((b1 + B) / 2);
         concreteVol = L * B * (D1_mm / 1000) + h / 6 * (A1 + A2 + 4 * Am);
     }
-    if (pedestalOffset > 0) concreteVol += a1 * b1 * pedDepth_m;
+    if (hasPedestal) concreteVol += a1 * b1 * pedDepth_m;
     const selfWeight = concreteVol * gammaConcrete;
     const fillWeight = Math.max(0, (L * B - a1 * b1)) * depthFill * gammaFill;
     const footingWeight = selfWeight + fillWeight;
@@ -629,6 +692,15 @@ export function analyzeFooting(config: FootingConfig): FootingAnalysisResult {
 
     // ── Per-load-case analysis ──────────────────────────────────────────────
     const lcResults: LoadCaseResult[] = loadCases.map(lc => {
+        if (![lc.Fy, lc.Mx, lc.Mz, lc.sbc].every(Number.isFinite) || lc.sbc <= 0) {
+            throw new RangeError(`${label} / ${lc.label}: loads must be finite and allowable soil bearing pressure must be positive`);
+        }
+        // The current footing details assume compression load transfer and
+        // bottom flexural reinforcement. Tension needs an independent hold-down
+        // and load-reversal design, even if self-weight keeps the base in contact.
+        if (lc.Fy < 0) {
+            throw new RangeError(`${label} / ${lc.label}: column uplift is outside this footing model; verify hold-down and load reversal independently`);
+        }
         const gf = lc.loadFactor && lc.loadFactor > 0 ? lc.loadFactor : defaultLoadFactor;
         const totalLoad = lc.Fy + footingWeight;
         const soilPressure = computeSoilPressure(
@@ -778,7 +850,7 @@ export function analyzeFooting(config: FootingConfig): FootingAnalysisResult {
     const hFrustum = slopeFlat ? D_mm : D1_mm;
     const footingA1 = (a: number, b: number) =>
         Math.min(a + 4 * hFrustum, L * 1000) * Math.min(b + 4 * hFrustum, B * 1000);
-    if (pedestalOffset > 0) {
+    if (hasPedestal) {
         bearingCheck('Column on pedestal', col_a, col_b, pedA * pedB);
         bearingCheck('Pedestal on footing', pedA, pedB, footingA1(pedA, pedB));
     } else {
@@ -833,7 +905,10 @@ export function analyzeFooting(config: FootingConfig): FootingAnalysisResult {
     }
     const steelWeight_kg = steelMm2m * 7850 / 1e6;
 
+    // The tool sizes required dowels but does not verify a provided transfer detail
+    // or its anchorage. A failed concrete-bearing interface is unresolved.
     const overallStatus: 'SAFE' | 'REVISE' = lcResults.some(r => r.overallStatus === 'REVISE')
+        || bearing.some(check => !check.ok)
         || !edgeThickness.ok
         || developmentLengths.some(dl => dl.anchorage === 'insufficient')
         || (slopeCheck !== null && !slopeCheck.isAdequate)
@@ -847,7 +922,7 @@ export function analyzeFooting(config: FootingConfig): FootingAnalysisResult {
         barDiaX, barDiaZ,
         L, B, D,
         D1: isSlope ? D1_mm : null,
-        pedestal_a, pedestal_b, pedestalOffset,
+        pedestal_a: hasPedestal ? pedA : 0, pedestal_b: hasPedestal ? pedB : 0, pedestalOffset, pedestalHeight,
         addnWtPercent: 0,
         areaReq: Math.round(areaReq * 100) / 100,
         areaProv: Math.round(areaProv * 100) / 100,

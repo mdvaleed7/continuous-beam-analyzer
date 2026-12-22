@@ -23,6 +23,7 @@ const DEFAULT_INPUT: RetainingWallInput = {
     mu: 0.5,
     sbc: 150,
     waterTableDepth: 0,
+    waterTableEnabled: false,
     fck: 25,
     fy: 500,
     grade: 'M25',
@@ -35,7 +36,13 @@ export default function RetainingWallAnalyzer() {
     const { toast } = useToast();
     const [input, setInput] = useState<RetainingWallInput>({ ...DEFAULT_INPUT });
     const [pdfPreview, setPdfPreview] = useState<string | null>(null);
-    const result: RetainingWallResult = analyzeRetainingWall(input);
+    let result: RetainingWallResult | null = null;
+    let error: string | null = null;
+    try {
+        result = analyzeRetainingWall(input);
+    } catch (cause) {
+        error = cause instanceof Error ? cause.message : 'Retaining wall input could not be analyzed.';
+    }
 
     const handleInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
         const { name, value } = e.target;
@@ -71,13 +78,13 @@ export default function RetainingWallAnalyzer() {
 
     useEffect(() => {
         const canvas = document.getElementById('retaining-wall-canvas') as HTMLCanvasElement;
-        if (canvas) {
+        if (canvas && result) {
             drawRetainingWallDiagram(canvas, result);
         }
     }, [result]);
 
     const r = result;
-    const safe = r.overallStatus === 'SAFE';
+    const safe = r?.overallStatus === 'SAFE';
 
     return (
         <div className="container">
@@ -96,7 +103,7 @@ export default function RetainingWallAnalyzer() {
                             <input title="H" type="number" name="H" value={input.H} onChange={handleInputChange} id="H" />
                         </div>
                         <div className="control-group">
-                            <label htmlFor="H_soil">Retained Soil Height (mm)</label>
+                            <label htmlFor="H_soil">Retained Soil Height (mm, from base underside)</label>
                             <input title="H_soil" type="number" name="H_soil" value={input.H_soil ?? input.H} onChange={handleInputChange} id="H_soil" />
                         </div>
                         <div className="control-group">
@@ -122,7 +129,7 @@ export default function RetainingWallAnalyzer() {
                         </div>
                         <div className="control-group">
                             <label>Heel Projection (derived)</label>
-                            <input title="B_heel" type="number" value={r.B_heel} disabled />
+                            <input title="B_heel" type="number" value={r?.B_heel ?? ''} disabled />
                         </div>
                     </section>
 
@@ -153,8 +160,16 @@ export default function RetainingWallAnalyzer() {
                             <input title="sbc" type="number" name="sbc" value={input.sbc} onChange={handleInputChange} id="sbc" />
                         </div>
                         <div className="control-group">
-                            <label htmlFor="waterTableDepth">Water Table Depth from top (mm, 0=dry)</label>
-                            <input title="waterTableDepth" type="number" name="waterTableDepth" value={input.waterTableDepth} onChange={handleInputChange} id="waterTableDepth" />
+                            <label htmlFor="waterTableEnabled">
+                                <input type="checkbox" id="waterTableEnabled" checked={input.waterTableEnabled ?? input.waterTableDepth > 0}
+                                    onChange={e => setInput(prev => ({ ...prev, waterTableEnabled: e.target.checked }))} />
+                                Include groundwater
+                            </label>
+                            <label htmlFor="waterTableDepth">Water table below backfill top (mm, 0 = at grade)</label>
+                            <input title="Water table depth" type="number" name="waterTableDepth" min="0" value={input.waterTableDepth}
+                                disabled={!(input.waterTableEnabled ?? input.waterTableDepth > 0)}
+                                onChange={e => setInput(prev => ({ ...prev, waterTableDepth: Math.max(0, Number(e.target.value)) }))}
+                                id="waterTableDepth" />
                         </div>
                         <div className="control-group">
                             <label>Concrete Grade</label>
@@ -205,12 +220,13 @@ export default function RetainingWallAnalyzer() {
                             </div>
                         </div>
                         <p className="ld-note">Toe projection is swept at 0.20–0.40·B; the stem top is capped at the base thickness.</p>
-                        <button className="btn-primary" style={{width: '100%', marginTop: 8}} onClick={handleOptimize}>Auto-Optimize Dimensions</button>
+                        <button className="btn-primary" style={{width: '100%', marginTop: 8}} onClick={handleOptimize} disabled={!r}>Auto-Optimize Dimensions</button>
                     </section>
                 </aside>
 
                 {/* ─── MAIN CONTENT: Results ─── */}
                 <main className="content">
+                    {r ? <>
                     {/* WALL DIAGRAM */}
                     <div id="sec-retaining-wall-diagram">
                         <canvas id="retaining-wall-canvas"></canvas>
@@ -234,7 +250,7 @@ export default function RetainingWallAnalyzer() {
                                 <div className="flex-row-gap-8-wrap">
                                     <button className="btn-primary btn-preview" onClick={async () => {
                                         const canvas = document.getElementById('retaining-wall-canvas') as HTMLCanvasElement;
-                                        const url = await generateRetainingWallReport(input, result, canvas, true);
+                                        const url = await generateRetainingWallReport(input, r, canvas, true);
                                         setPdfPreview((url as string) ?? null);
                                     }} title="Preview full calculation report">
                                         <span className="btn-icon">📄</span> Preview PDF Report
@@ -261,7 +277,7 @@ export default function RetainingWallAnalyzer() {
                                 <div style={{ display: 'flex', gap: '8px' }}>
                                     <button className="btn-primary" onClick={async () => {
                                         const canvas = document.getElementById('retaining-wall-canvas') as HTMLCanvasElement;
-                                        await generateRetainingWallReport(input, result, canvas, false);
+                                        await generateRetainingWallReport(input, r, canvas, false);
                                     }}>Download PDF</button>
                                     <button className="btn-secondary" onClick={() => setPdfPreview(null)}>Close</button>
                                 </div>
@@ -399,6 +415,7 @@ export default function RetainingWallAnalyzer() {
                             </ul>
                         </div>
                     )}
+                    </> : <div className="panel" role="alert">{error}</div>}
                 </main>
             </div>
         </div>
